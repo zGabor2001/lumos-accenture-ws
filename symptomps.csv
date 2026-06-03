@@ -22,3 +22,6 @@ conv-006-anxiety-chest,palpitations,,20 minutes ago,racing heart,,,,,coincides w
 conv-006-anxiety-chest,shortness of breath,,20 minutes ago,,,,,,,cannot take a deep breath,,,,,2
 conv-006-anxiety-chest,numbness,both hands fingers,20 minutes ago,tingling,,,,,started after hyperventilating,,,,,,5
 conv-006-anxiety-chest,dizziness,,20 minutes ago,lightheaded,,,,,,,,,,6
+conv-001-chest-pain,chest pain,chest,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,doctor_update
+conv-001-chest-pain,chest pain,chest,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,doctor_update
+conv-001-chest-pain,hand pain,hand,unknown,unknown,unknown,unknown,unknown,unknown,unknown,hand pain,unknown,unknown,unknown,unknown,doctor_update

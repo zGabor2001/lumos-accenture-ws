@@ -17,8 +17,14 @@ DEFAULT_PATIENTS_PATH = "patientData.csv"
 DEFAULT_SYMPTOMS_PATH = "symptomps.csv"
 DEFAULT_DIAGNOSIS_PATH = "diagnosis.csv"
 
+SYMPTOM_FIELDS = [
+    "conversation_id", "symptom_name", "location", "onset", "character", "severity",
+    "provoking", "relieving", "pattern", "association", "detail", "duration",
+    "mechanism", "depth", "pain_score", "source_turn"
+]
 
-st.set_page_config(page_title="Clinical Chat Demo", page_icon="💬", layout="centered")
+
+st.set_page_config(page_title="Clinical Chat", page_icon="💬", layout="centered")
 
 
 def get_client() -> tuple[OpenAI | None, str | None]:
@@ -30,25 +36,39 @@ def get_client() -> tuple[OpenAI | None, str | None]:
     return OpenAI(base_url=endpoint, api_key=api_key), deployment_name
 
 
+def get_patients_path() -> Path:
+    return Path(os.getenv("PATIENT_DATA_PATH", DEFAULT_PATIENTS_PATH))
 
-def read_csv_rows(path_str: str) -> list[dict[str, str]]:
-    path = Path(path_str)
+
+def get_symptoms_path() -> Path:
+    return Path(os.getenv("SYMPTOMS_DATA_PATH", DEFAULT_SYMPTOMS_PATH))
+
+
+def get_diagnosis_path() -> Path:
+    return Path(os.getenv("DIAGNOSIS_DATA_PATH", DEFAULT_DIAGNOSIS_PATH))
+
+
+def read_csv_rows(path: Path) -> list[dict[str, str]]:
     if not path.exists():
         raise FileNotFoundError(f"Missing required file: {path.resolve()}")
     with path.open("r", encoding="utf-8", newline="") as f:
         return list(csv.DictReader(f))
 
 
-
 def clean_row(row: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in row.items() if v not in (None, "")}
 
 
+def append_csv_row(path: Path, fieldnames: list[str], row: dict[str, str]) -> None:
+    with path.open("a", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writerow({key: row.get(key, "") for key in fieldnames})
+
 
 def build_dataset() -> dict[str, Any]:
-    patients = read_csv_rows(os.getenv("PATIENT_DATA_PATH", DEFAULT_PATIENTS_PATH))
-    symptoms = read_csv_rows(os.getenv("SYMPTOMS_DATA_PATH", DEFAULT_SYMPTOMS_PATH))
-    diagnoses = read_csv_rows(os.getenv("DIAGNOSIS_DATA_PATH", DEFAULT_DIAGNOSIS_PATH))
+    patients = read_csv_rows(get_patients_path())
+    symptoms = read_csv_rows(get_symptoms_path())
+    diagnoses = read_csv_rows(get_diagnosis_path())
 
     by_conversation: dict[str, dict[str, Any]] = defaultdict(lambda: {
         "patient": {},
@@ -57,52 +77,40 @@ def build_dataset() -> dict[str, Any]:
     })
 
     for row in patients:
-        conv_id = row["conversation_id"]
-        by_conversation[conv_id]["patient"] = clean_row(row)
+        by_conversation[row["conversation_id"]]["patient"] = clean_row(row)
 
     for row in symptoms:
-        conv_id = row["conversation_id"]
-        by_conversation[conv_id]["symptoms"].append(clean_row(row))
+        by_conversation[row["conversation_id"]]["symptoms"].append(clean_row(row))
 
     for row in diagnoses:
-        conv_id = row["conversation_id"]
-        by_conversation[conv_id]["diagnosis"] = clean_row(row)
+        by_conversation[row["conversation_id"]]["diagnosis"] = clean_row(row)
 
     return {
-        "conversations": by_conversation,
+        "conversations": dict(by_conversation),
         "metadata": {
-            "patient_file": os.getenv("PATIENT_DATA_PATH", DEFAULT_PATIENTS_PATH),
-            "symptom_file": os.getenv("SYMPTOMS_DATA_PATH", DEFAULT_SYMPTOMS_PATH),
-            "diagnosis_file": os.getenv("DIAGNOSIS_DATA_PATH", DEFAULT_DIAGNOSIS_PATH),
+            "patient_file": str(get_patients_path()),
+            "symptom_file": str(get_symptoms_path()),
+            "diagnosis_file": str(get_diagnosis_path()),
             "conversation_count": len(by_conversation),
         },
     }
-
 
 
 def json_text(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2)
 
 
-
 def fallback_answer(question: str, data: dict[str, Any]) -> str:
     q = question.lower()
-    hits = []
     for conv_id, conv in data["conversations"].items():
         blob = json.dumps(conv, ensure_ascii=False).lower()
         if any(token in blob for token in q.split() if len(token) > 2):
-            hits.append(conv_id)
-
-    if hits:
-        conv_id = hits[0]
-        return (
-            f"No API key was configured, so this is a basic local fallback. "
-            f"The most relevant conversation looks like '{conv_id}'.\n\n"
-            f"```json\n{json.dumps(data['conversations'][conv_id], ensure_ascii=False, indent=2)}\n```"
-        )
-
+            return (
+                f"No API key was configured, so this is a basic local fallback. "
+                f"The most relevant conversation looks like '{conv_id}'.\n\n"
+                f"```json\n{json.dumps(data['conversations'][conv_id], ensure_ascii=False, indent=2)}\n```"
+            )
     return "No API key was configured, and the local fallback could not find a strong match in the CSV-derived data."
-
 
 
 def ask_model(question: str, data: dict[str, Any]) -> str:
@@ -136,6 +144,10 @@ def ask_model(question: str, data: dict[str, Any]) -> str:
     return response.choices[0].message.content or "No response returned."
 
 
+def refresh_dataset() -> None:
+    st.session_state["dataset"] = build_dataset()
+
+
 st.title("Clinical Chat")
 st.caption("Ask questions about the locally stored patient, symptom, and diagnosis data.")
 
@@ -144,10 +156,71 @@ if "messages" not in st.session_state:
 
 if "dataset" not in st.session_state:
     try:
-        st.session_state["dataset"] = build_dataset()
+        refresh_dataset()
     except Exception as exc:
         st.error(str(exc))
         st.stop()
+
+with st.expander("Doctor symptom update"):
+    conversation_ids = sorted(st.session_state["dataset"]["conversations"].keys())
+    with st.form("add_symptom_form", clear_on_submit=True):
+        conversation_id = st.selectbox("Conversation", conversation_ids)
+        doctor_prompt = st.text_area("Doctor symptom text", placeholder="e.g. patient reports sharp right-sided chest pain with shortness of breath for 2 hours")
+        submitted = st.form_submit_button("Add symptom")
+
+        if submitted:
+            if not doctor_prompt.strip():
+                st.error("Please enter a doctor symptom text.")
+            else:
+                client, deployment_name = get_client()
+                if client is None:
+                    st.error("AZURE_OPENAI_API_KEY not found.")
+                else:
+                    schema = {
+                        "conversation_id": conversation_id,
+                        "symptom_name": "string",
+                        "location": "string",
+                        "onset": "string",
+                        "character": "string",
+                        "severity": "string",
+                        "provoking": "string",
+                        "relieving": "string",
+                        "pattern": "string",
+                        "association": "string",
+                        "detail": "string",
+                        "duration": "string",
+                        "mechanism": "string",
+                        "depth": "string",
+                        "pain_score": "string",
+                        "source_turn": "doctor_update"
+                    }
+                    response = client.chat.completions.create(
+                        model=deployment_name,
+                        temperature=0,
+                        response_format={"type": "json_object"},
+                        messages=[
+                            {"role": "system", "content": "Extract a single symptom row from the doctor text. Return only valid JSON with all fields filled as strings. If a field is missing, infer the best concise value from the text and context. Always include the conversation_id provided by the user."},
+                            {"role": "user", "content": f"""Conversation context: {conversation_id}
+Required JSON keys: {json.dumps(schema, ensure_ascii=False)}
+Doctor text: {doctor_prompt}"""}
+                        ],
+                    )
+                    raw = response.choices[0].message.content or "{}"
+                    try:
+                        parsed = json.loads(raw)
+                    except Exception:
+                        parsed = schema | {"symptom_name": doctor_prompt.strip(), "detail": doctor_prompt.strip()}
+                    parsed["conversation_id"] = conversation_id
+                    parsed["source_turn"] = "doctor_update"
+                    for k in SYMPTOM_FIELDS:
+                        parsed[k] = str(parsed.get(k, "")).strip()
+                    if not parsed["symptom_name"]:
+                        parsed["symptom_name"] = doctor_prompt.strip()
+                    if not parsed["detail"]:
+                        parsed["detail"] = doctor_prompt.strip()
+                    append_csv_row(get_symptoms_path(), SYMPTOM_FIELDS, parsed)
+                    refresh_dataset()
+                    st.success(f"Added symptom '{parsed['symptom_name']}' to {get_symptoms_path().name} for {conversation_id}.")
 
 for message in st.session_state["messages"]:
     with st.chat_message(message["role"]):
@@ -164,5 +237,3 @@ if prompt:
         with st.spinner("Thinking..."):
             answer = ask_model(prompt, st.session_state["dataset"])
             st.markdown(answer)
-
-    st.session_state["messages"].append({"role": "assistant", "content": answer})
